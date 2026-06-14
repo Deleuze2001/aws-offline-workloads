@@ -1,0 +1,65 @@
+name: Stage repository
+run-name: "Stage repository: ${{ inputs.repository }}@${{ inputs.ref || 'default branch' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: Repository name owned by this repository's GitHub owner
+        required: true
+        type: string
+      ref:
+        description: Optional branch, tag, or commit; blank uses the repository default branch
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: "${{ vars.PROJECT_NAME || 'aws-offline-workloads' }}-infrastructure"
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      AWS_REGION: "${{ vars.AWS_REGION }}"
+      AWS_ARTIFACT_BUCKET: "${{ vars.AWS_ARTIFACT_BUCKET }}"
+      PROJECT_NAME: "${{ vars.PROJECT_NAME || 'aws-offline-workloads' }}"
+      SSH_PRIVATE_KEY: "${{ secrets.OFFLINE_SSH_PRIVATE_KEY }}"
+
+    steps:
+      - name: Validate repository name
+        env:
+          REPOSITORY: "${{ inputs.repository }}"
+        run: |
+          [[ "$REPOSITORY" =~ ^[A-Za-z0-9_.-]+$ ]] || {
+            echo "repository must be a name owned by $GITHUB_REPOSITORY_OWNER" >&2
+            exit 1
+          }
+
+      - name: Check out staging scripts
+        uses: actions/checkout@v6.0.3
+        with:
+          path: control-repo
+
+      - name: Check out requested repository
+        uses: actions/checkout@v6.0.3
+        with:
+          repository: "${{ format('{0}/{1}', github.repository_owner, inputs.repository) }}"
+          ref: "${{ inputs.ref }}"
+          token: "${{ secrets.STAGING_GITHUB_TOKEN || github.token }}"
+          persist-credentials: false
+          path: source-repo
+
+      - name: Configure AWS credentials through OIDC
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502
+        with:
+          role-to-assume: "${{ vars.AWS_ROLE_ARN }}"
+          aws-region: "${{ vars.AWS_REGION }}"
+
+      - name: Package, stage, and install repository
+        run: control-repo/scripts/workflow/stage-repo.sh source-repo "${{ inputs.repository }}"

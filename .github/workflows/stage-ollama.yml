@@ -1,0 +1,41 @@
+name: Stage Ollama model
+run-name: "Stage Ollama: ${{ inputs.model }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Ollama model name, for example llama3.2:3b or qwen3:8b
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: "${{ vars.PROJECT_NAME || 'aws-offline-workloads' }}-infrastructure"
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      AWS_REGION: "${{ vars.AWS_REGION }}"
+      AWS_ARTIFACT_BUCKET: "${{ vars.AWS_ARTIFACT_BUCKET }}"
+      PROJECT_NAME: "${{ vars.PROJECT_NAME || 'aws-offline-workloads' }}"
+      SSH_PRIVATE_KEY: "${{ secrets.OFFLINE_SSH_PRIVATE_KEY }}"
+
+    steps:
+      - name: Check out staging scripts
+        uses: actions/checkout@v6.0.3
+
+      - name: Configure AWS credentials through OIDC
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502
+        with:
+          role-to-assume: "${{ vars.AWS_ROLE_ARN }}"
+          aws-region: "${{ vars.AWS_REGION }}"
+
+      - name: Download, stage, and install model
+        run: scripts/workflow/stage-ollama.sh "${{ inputs.model }}"

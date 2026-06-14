@@ -1,0 +1,45 @@
+name: Instance control
+run-name: "Instance control: ${{ inputs.action }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Action to perform on the staging and offline EC2 instances
+        required: true
+        type: choice
+        default: status
+        options:
+          - status
+          - start
+          - stop
+          - restart
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: "${{ vars.PROJECT_NAME || 'aws-offline-workloads' }}-infrastructure"
+  cancel-in-progress: false
+
+jobs:
+  control:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AWS_REGION: "${{ vars.AWS_REGION }}"
+      PROJECT_NAME: "${{ vars.PROJECT_NAME || 'aws-offline-workloads' }}"
+
+    steps:
+      - name: Check out control scripts
+        uses: actions/checkout@v6.0.3
+
+      - name: Configure AWS credentials through OIDC
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502
+        with:
+          role-to-assume: "${{ vars.AWS_ROLE_ARN }}"
+          aws-region: "${{ vars.AWS_REGION }}"
+
+      - name: Run instance action
+        run: scripts/workflow/instance-control.sh "${{ inputs.action }}"
