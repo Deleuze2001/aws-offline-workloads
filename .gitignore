@@ -1,0 +1,23 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# Local credentials and generated keys
+*.pem
+*.key
+*.pub
+.env
+
+# Editor and OS files
+.DS_Store
+.idea/
+.vscode/

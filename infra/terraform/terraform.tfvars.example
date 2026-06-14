@@ -1,0 +1,17 @@
+aws_region         = "us-east-1"
+project_name       = "aws-offline-workloads"
+github_repository  = "YOUR_GITHUB_USER/aws-offline-workloads"
+ssh_public_key     = "ssh-ed25519 AAAA... replace-me"
+
+# Optional persistent operator access. GitHub-hosted runners use a temporary /32.
+ssh_allowed_cidrs = ["203.0.113.10/32"]
+
+# Optional private networks that may call the Ollama API directly.
+ollama_client_cidrs = []
+
+# CPU-only defaults. Select a GPU-ready AMI/configuration before choosing a GPU instance.
+stager_instance_type  = "t3.small"
+offline_instance_type = "m7i.xlarge"
+
+stager_root_volume_gib = 200
+offline_root_volume_gib = 300

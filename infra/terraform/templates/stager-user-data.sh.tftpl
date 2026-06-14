@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+
+install -d -m 0750 -o ec2-user -g ec2-user /var/lib/offline-staging
+
+cat > /etc/ssh/sshd_config.d/99-offline-stager.conf <<'EOF'
+PasswordAuthentication no
+PermitRootLogin no
+AllowAgentForwarding no
+AllowTcpForwarding yes
+PermitOpen ${offline_private_ip}:22 ${offline_private_ip}:11434
+EOF
+
+sshd -t
+systemctl restart sshd
+
+cat > /etc/motd <<'EOF'
+This is the internet-connected staging host for the offline workload project.
+Do not store GitHub tokens or SSH private keys on this instance.
+EOF

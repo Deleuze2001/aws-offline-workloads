@@ -1,0 +1,185 @@
+#!/bin/bash
+set -euo pipefail
+
+if ! id ollama >/dev/null 2>&1; then
+  useradd --system --user-group --home-dir /var/lib/ollama --create-home --shell /sbin/nologin ollama
+fi
+
+install -d -m 0750 -o ollama -g ollama /var/lib/ollama/models
+install -d -m 0755 -o root -g root /var/lib/ollama/staged
+install -d -m 0755 -o ec2-user -g ec2-user /srv/repos
+
+cat > /etc/systemd/system/ollama.service <<'EOF'
+[Unit]
+Description=Offline Ollama service
+After=network-online.target
+ConditionPathExists=/usr/local/bin/ollama
+
+[Service]
+Type=simple
+User=ollama
+Group=ollama
+Environment="HOME=/var/lib/ollama"
+Environment="OLLAMA_HOST=0.0.0.0:11434"
+Environment="OLLAMA_MODELS=/var/lib/ollama/models"
+Environment="OLLAMA_NO_CLOUD=1"
+Environment="LD_LIBRARY_PATH=/usr/local/lib/ollama"
+ExecStart=/usr/local/bin/ollama serve
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+ReadWritePaths=/var/lib/ollama
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > /usr/local/sbin/offline-stage <<'SCRIPT'
+#!/bin/bash
+set -euo pipefail
+
+export AWS_DEFAULT_REGION="${aws_region}"
+export AWS_PAGER=""
+
+die() {
+  echo "offline-stage: $*" >&2
+  exit 1
+}
+
+validate_archive() {
+  local archive=$1
+  if tar -tf "$archive" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+    die "archive contains an unsafe path"
+  fi
+}
+
+install_ollama() {
+  [ "$#" -eq 2 ] || die "usage: offline-stage ollama BUCKET S3_PREFIX"
+
+  local bucket=$1
+  local prefix=$2
+  local work
+
+  case "$prefix" in
+    staged/ollama/*) ;;
+    *) die "unexpected Ollama S3 prefix: $prefix" ;;
+  esac
+
+  work=$(mktemp -d /var/tmp/offline-ollama.XXXXXX)
+  trap 'rm -rf "$work"' EXIT
+  install -d "$work/runtime" "$work/models"
+
+  aws s3 cp "s3://$bucket/$prefix/runtime.tar" "$work/runtime.tar" --only-show-errors
+  aws s3 cp "s3://$bucket/$prefix/manifest.txt" "$work/manifest.txt" --only-show-errors
+  aws s3 sync "s3://$bucket/$prefix/models/" "$work/models/" --only-show-errors
+
+  validate_archive "$work/runtime.tar"
+  tar -xf "$work/runtime.tar" -C "$work/runtime"
+  [ -x "$work/runtime/bin/ollama" ] || die "runtime archive has no Ollama binary"
+
+  systemctl stop ollama.service 2>/dev/null || true
+
+  install -m 0755 "$work/runtime/bin/ollama" /usr/local/bin/ollama.next
+  mv -f /usr/local/bin/ollama.next /usr/local/bin/ollama
+
+  rm -rf /usr/local/lib/ollama.next
+  install -d /usr/local/lib/ollama.next
+  cp -a "$work/runtime/lib/ollama/." /usr/local/lib/ollama.next/
+  rm -rf /usr/local/lib/ollama
+  mv /usr/local/lib/ollama.next /usr/local/lib/ollama
+
+  cp -a "$work/models/." /var/lib/ollama/models/
+  chown -R ollama:ollama /var/lib/ollama/models
+
+  local stage_id
+  stage_id=$(basename "$prefix")
+  install -m 0644 "$work/manifest.txt" "/var/lib/ollama/staged/$stage_id.txt"
+
+  systemctl daemon-reload
+  systemctl enable --now ollama.service
+
+  local attempt
+  for attempt in $(seq 1 30); do
+    if curl -fsS http://127.0.0.1:11434/api/tags >/dev/null; then
+      echo "Installed Ollama artifact $prefix"
+      return 0
+    fi
+    sleep 2
+  done
+
+  journalctl -u ollama.service --no-pager -n 100 >&2 || true
+  die "Ollama failed its local health check"
+}
+
+install_repo() {
+  [ "$#" -eq 4 ] || die "usage: offline-stage repo BUCKET S3_KEY REPOSITORY COMMIT"
+
+  local bucket=$1
+  local key=$2
+  local repository=$3
+  local commit=$4
+  local work
+  local repo_root
+  local release
+
+  [[ "$repository" =~ ^[A-Za-z0-9_.-]+$ ]] || die "invalid repository name"
+  [[ "$commit" =~ ^[0-9a-fA-F]{40,64}$ ]] || die "invalid commit ID"
+
+  case "$key" in
+    staged/repos/"$repository"/*) ;;
+    *) die "unexpected repository S3 key: $key" ;;
+  esac
+
+  work=$(mktemp -d /var/tmp/offline-repo.XXXXXX)
+  trap 'rm -rf "$work"' EXIT
+
+  aws s3 cp "s3://$bucket/$key" "$work/repository.tar.gz" --only-show-errors
+  validate_archive "$work/repository.tar.gz"
+
+  repo_root="/srv/repos/$repository"
+  release="$repo_root/releases/$commit"
+  install -d -m 0755 -o ec2-user -g ec2-user "$repo_root/releases"
+  rm -rf "$release.next"
+  install -d -m 0755 -o ec2-user -g ec2-user "$release.next"
+  tar -xzf "$work/repository.tar.gz" -C "$release.next"
+  chown -R ec2-user:ec2-user "$release.next"
+
+  rm -rf "$release"
+  mv "$release.next" "$release"
+  ln -sfn "releases/$commit" "$repo_root/current.next"
+  mv -Tf "$repo_root/current.next" "$repo_root/current"
+
+  echo "Installed $repository at commit $commit in $release"
+}
+
+[ "$#" -ge 1 ] || die "usage: offline-stage {ollama|repo} ..."
+kind=$1
+shift
+
+case "$kind" in
+  ollama) install_ollama "$@" ;;
+  repo) install_repo "$@" ;;
+  *) die "unknown artifact kind: $kind" ;;
+esac
+SCRIPT
+
+chmod 0755 /usr/local/sbin/offline-stage
+
+cat > /etc/ssh/sshd_config.d/99-offline-workload.conf <<'EOF'
+PasswordAuthentication no
+PermitRootLogin no
+AllowAgentForwarding no
+AllowTcpForwarding no
+EOF
+
+sshd -t
+systemctl restart sshd
+systemctl daemon-reload
+
+cat > /etc/motd <<'EOF'
+This host is intentionally isolated. It has no default route and can read only
+project artifacts from S3 through the VPC gateway endpoint.
+EOF
